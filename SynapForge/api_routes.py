@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# In-memory nonce store: {nonce: expires_at_unix}
+_provision_nonces: dict = {}
+
 # -------------------------------------------------------------------------
 # Helper: access synap from app.state
 # -------------------------------------------------------------------------
@@ -154,10 +157,30 @@ async def voice_speak_route(request: Request):
 
 @router.post("/provision/generate")
 async def generate_provision_token():
-    """Generate a provisioning nonce token for QR code pairing."""
     import secrets
+    _purge_expired_nonces()
     nonce = f"synap_pair_{secrets.token_hex(8)}"
+    _provision_nonces[nonce] = time.time() + 300
     return {"nonce": nonce, "status": "active", "expires_in": 300}
+
+
+@router.post("/provision/confirm")
+async def confirm_provision(request: Request):
+    """Android calls this after scanning the QR to complete pairing."""
+    body = await request.json()
+    nonce = body.get("nonce", "")
+    _purge_expired_nonces()
+    if nonce not in _provision_nonces:
+        raise HTTPException(status_code=401, detail="nonce_invalid_or_expired")
+    del _provision_nonces[nonce]
+    return {"status": "paired", "forge_port": 11436, "llm_port": 11437}
+
+
+def _purge_expired_nonces():
+    now = time.time()
+    expired = [k for k, v in _provision_nonces.items() if v < now]
+    for k in expired:
+        del _provision_nonces[k]
 
 
 # -------------------------------------------------------------------------
